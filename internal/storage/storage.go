@@ -35,6 +35,21 @@ type Storage interface {
 
 	// Search finds assets by partial name match
 	Search(query string) ([]*model.Asset, error)
+
+	// Get Assets Statistics
+	GetStats() (*model.AssetStatsResponse, error)
+
+	// Count Assets by Filter
+	CountByFilter(assetType, status string) (*model.AssetCountResponse, error)
+
+	// Batch Create Assets
+	BatchCreate(assets []*model.Asset) (*model.BatchCreateAssetsResponse, error)
+
+	// Batch Delete Assets
+	BatchDelete(ids []string) (*model.BatchDeleteResponse, error)
+
+	// ListWithPagination returns assets with pagination and optional filters
+	ListWithPagination(params model.ListAssetsParams) (*model.ListAssetsResponse, error)
 }
 
 /*

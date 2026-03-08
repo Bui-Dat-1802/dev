@@ -1,15 +1,19 @@
 package main
 
 import (
-	"database/sql"
+	// "database/sql"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"time"
 
+	"mini-asm/internal/database"
 	"mini-asm/internal/handler"
 	"mini-asm/internal/service"
 	"mini-asm/internal/storage/postgres"
+
+	"github.com/joho/godotenv"
 
 	_ "github.com/lib/pq" // PostgreSQL driver
 )
@@ -20,6 +24,12 @@ func main() {
 	// ============================================
 	// CONFIGURATION - Load from environment
 	// ============================================
+
+	//load file .env
+	err := godotenv.Load()
+	if err != nil {
+		log.Println("Warning: .env file not found, using system environment variables")
+	}
 
 	// Database configuration
 	dbHost := getEnv("DB_HOST", "localhost")
@@ -42,23 +52,33 @@ func main() {
 	// ============================================
 
 	// Open database connection
-	db, err := sql.Open("postgres", connStr)
+	// db, err := sql.Open("postgres", connStr)
+	// if err != nil {
+	// 	log.Fatal("❌ Failed to open database:", err)
+	// }
+	// defer db.Close()
+
+	// // Verify connection with ping
+	// if err := db.Ping(); err != nil {
+	// 	log.Fatal("❌ Failed to ping database:", err)
+	// }
+
+	// log.Println("✅ Database connected successfully")
+
+	// ============================================
+	// DATABASE CONNECTION WITH RETRY
+	// ============================================
+
+	db, err := database.ConnectWithRetry(connStr, 5)
 	if err != nil {
-		log.Fatal("❌ Failed to open database:", err)
+		log.Fatal("❌ Failed to connect database after retries:", err)
 	}
 	defer db.Close()
 
-	// Verify connection with ping
-	if err := db.Ping(); err != nil {
-		log.Fatal("❌ Failed to ping database:", err)
-	}
-
-	log.Println("✅ Database connected successfully")
-
 	// Optional: Configure connection pool
-	db.SetMaxOpenConns(25)               // Maximum open connections
-	db.SetMaxIdleConns(5)                // Maximum idle connections
-	db.SetConnMaxLifetime(5 * 60 * 1000) // Connection lifetime (5 minutes)
+	db.SetMaxOpenConns(25)                 // Maximum open connections
+	db.SetMaxIdleConns(5)                  // Maximum idle connections
+	db.SetConnMaxLifetime(5 * time.Minute) // Connection lifetime (5 minutes)
 
 	// ============================================
 	// DEPENDENCY INJECTION - Wire up all layers
@@ -80,7 +100,7 @@ func main() {
 	// 3. Initialize Handler Layer (Presentation / HTTP)
 	//    ✨ NO CHANGES! Handler doesn't care about storage implementation
 	assetHandler := handler.NewAssetHandler(assetService)
-	healthHandler := handler.NewHealthHandler()
+	healthHandler := handler.NewHealthHandler(db)
 	log.Println("✅ Handlers initialized")
 
 	// ============================================
@@ -93,11 +113,16 @@ func main() {
 	mux.HandleFunc("GET /health", healthHandler.Check)
 
 	// Asset CRUD operations
-	mux.HandleFunc("POST /assets", assetHandler.CreateAsset)        // Create
-	mux.HandleFunc("GET /assets", assetHandler.ListAssets)          // Read (list with filters)
-	mux.HandleFunc("GET /assets/{id}", assetHandler.GetAsset)       // Read (single)
-	mux.HandleFunc("PUT /assets/{id}", assetHandler.UpdateAsset)    // Update
-	mux.HandleFunc("DELETE /assets/{id}", assetHandler.DeleteAsset) // Delete
+	mux.HandleFunc("POST /assets", assetHandler.CreateAsset)               // Create
+	mux.HandleFunc("GET /assets", assetHandler.ListAssets)                 // Read (list with filters)
+	mux.HandleFunc("GET /assets/{id}", assetHandler.GetAsset)              // Read (single)
+	mux.HandleFunc("PUT /assets/{id}", assetHandler.UpdateAsset)           // Update
+	mux.HandleFunc("DELETE /assets/{id}", assetHandler.DeleteAsset)        // Delete
+	mux.HandleFunc("GET /assets/stats", assetHandler.GetStats)             // Getstats
+	mux.HandleFunc("GET /assets/count", assetHandler.CountByFilter)        // Count Assets by Filter
+	mux.HandleFunc("POST /assets/batch", assetHandler.BatchCreateAssets)   // Batch Create Assets
+	mux.HandleFunc("DELETE /assets/batch", assetHandler.BatchDeleteAssets) // Batch Delete Assets
+	mux.HandleFunc("GET /assets/search", assetHandler.SearchAssets)        // Search Assets by name
 
 	log.Println("✅ Routes registered:")
 	log.Println("   GET    /health")

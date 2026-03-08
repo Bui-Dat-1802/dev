@@ -248,6 +248,7 @@ func (p *PostgresStorage) Search(query string) ([]*model.Asset, error) {
 		FROM assets
 		WHERE name ILIKE $1
 		ORDER BY created_at DESC
+		LIMIT 100
 	`
 
 	// Add wildcards for partial matching
@@ -281,6 +282,255 @@ func (p *PostgresStorage) Search(query string) ([]*model.Asset, error) {
 	}
 
 	return assets, nil
+}
+
+// Get Assets Statistics
+func (p *PostgresStorage) GetStats() (*model.AssetStatsResponse, error) {
+	stats := &model.AssetStatsResponse{
+		ByType: map[string]int{
+			"domain":  0,
+			"ip":      0,
+			"service": 0,
+		},
+		ByStatus: map[string]int{
+			"active":   0,
+			"inactive": 0,
+		},
+	}
+
+	err := p.db.QueryRow("SELECT COUNT(*) FROM assets").Scan(&stats.Total)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count total assets: %w", err)
+	}
+
+	typeRows, err := p.db.Query("SELECT type, COUNT(*) FROM assets GROUP BY type")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get stats by type: %w", err)
+	}
+	defer typeRows.Close()
+
+	for typeRows.Next() {
+		var assetType string
+		var count int
+		if err := typeRows.Scan(&assetType, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan type stats: %w", err)
+		}
+		stats.ByType[assetType] = count
+	}
+	if err := typeRows.Err(); err != nil {
+		return nil, fmt.Errorf("type rows error: %w", err)
+	}
+
+	statusRows, err := p.db.Query("SELECT status, COUNT(*) FROM assets GROUP BY status")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get stats by status: %w", err)
+	}
+	defer statusRows.Close()
+
+	for statusRows.Next() {
+		var status string
+		var count int
+		if err := statusRows.Scan(&status, &count); err != nil {
+			return nil, fmt.Errorf("failed to scan status stats: %w", err)
+		}
+		stats.ByStatus[status] = count
+	}
+	if err := statusRows.Err(); err != nil {
+		return nil, fmt.Errorf("status rows error: %w", err)
+	}
+
+	return stats, nil
+}
+
+// Count Assets by Filter
+func (p *PostgresStorage) CountByFilter(assetType, status string) (*model.AssetCountResponse, error) {
+	query := `
+		SELECT COUNT(*)
+		FROM assets
+		WHERE 1=1
+	`
+
+	var args []interface{}
+	argCount := 1
+
+	if assetType != "" {
+		query += fmt.Sprintf(" AND type = $%d", argCount)
+		args = append(args, assetType)
+		argCount++
+	}
+
+	if status != "" {
+		query += fmt.Sprintf(" AND status = $%d", argCount)
+		args = append(args, status)
+		argCount++
+	}
+
+	result := &model.AssetCountResponse{
+		Filters: map[string]string{
+			"type":   assetType,
+			"status": status,
+		},
+	}
+
+	err := p.db.QueryRow(query, args...).Scan(&result.Count)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count assets by filter: %w", err)
+	}
+
+	return result, nil
+}
+
+// Batch Create Assets
+func (p *PostgresStorage) BatchCreate(assets []*model.Asset) (*model.BatchCreateAssetsResponse, error) {
+	tx, err := p.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+
+	query := `
+		INSERT INTO assets (id, name, type, status, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`
+
+	ids := make([]string, 0, len(assets))
+
+	for _, asset := range assets {
+		_, err := tx.Exec(
+			query,
+			asset.ID,
+			asset.Name,
+			asset.Type,
+			asset.Status,
+			asset.CreatedAt,
+			asset.UpdatedAt,
+		)
+		if err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("failed to insert asset: %w", err)
+		}
+
+		ids = append(ids, asset.ID)
+	}
+
+	if err := tx.Commit(); err != nil {
+		tx.Rollback()
+		return nil, fmt.Errorf("failed to commit transaction: %w", err)
+	}
+
+	return &model.BatchCreateAssetsResponse{
+		Created: len(ids),
+		IDs:     ids,
+	}, nil
+}
+
+// Batch Delete Assets
+func (p *PostgresStorage) BatchDelete(ids []string) (*model.BatchDeleteResponse, error) {
+	result := &model.BatchDeleteResponse{}
+
+	query := `DELETE FROM assets WHERE id = $1`
+
+	for _, id := range ids {
+		execResult, err := p.db.Exec(query, id)
+		if err != nil {
+			return nil, fmt.Errorf("failed to delete asset %s: %w", id, err)
+		}
+
+		rowsAffected, err := execResult.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get affected rows: %w", err)
+		}
+
+		if rowsAffected == 0 {
+			result.NotFound++
+		} else {
+			result.Deleted++
+		}
+	}
+
+	return result, nil
+}
+
+// ListWithPagination returns assets with pagination and optional filters
+func (p *PostgresStorage) ListWithPagination(params model.ListAssetsParams) (*model.ListAssetsResponse, error) {
+	baseWhere := `WHERE 1=1`
+	var args []interface{}
+	argCount := 1
+
+	if params.Type != "" {
+		baseWhere += fmt.Sprintf(" AND type = $%d", argCount)
+		args = append(args, params.Type)
+		argCount++
+	}
+
+	if params.Status != "" {
+		baseWhere += fmt.Sprintf(" AND status = $%d", argCount)
+		args = append(args, params.Status)
+		argCount++
+	}
+
+	// 1. Count total records
+	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM assets %s`, baseWhere)
+
+	var total int
+	err := p.db.QueryRow(countQuery, args...).Scan(&total)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count assets: %w", err)
+	}
+
+	// 2. Query paginated data
+	offset := (params.Page - 1) * params.Limit
+
+	dataQuery := fmt.Sprintf(`
+		SELECT id, name, type, status, created_at, updated_at
+		FROM assets
+		%s
+		ORDER BY created_at DESC
+		LIMIT $%d OFFSET $%d
+	`, baseWhere, argCount, argCount+1)
+
+	dataArgs := append(args, params.Limit, offset)
+
+	rows, err := p.db.Query(dataQuery, dataArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list assets with pagination: %w", err)
+	}
+	defer rows.Close()
+
+	var assets []*model.Asset
+	for rows.Next() {
+		asset := &model.Asset{}
+		err := rows.Scan(
+			&asset.ID,
+			&asset.Name,
+			&asset.Type,
+			&asset.Status,
+			&asset.CreatedAt,
+			&asset.UpdatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan asset: %w", err)
+		}
+		assets = append(assets, asset)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating asset rows: %w", err)
+	}
+
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + params.Limit - 1) / params.Limit
+	}
+
+	return &model.ListAssetsResponse{
+		Data: assets,
+		Pagination: model.Pagination{
+			Page:       params.Page,
+			Limit:      params.Limit,
+			Total:      total,
+			TotalPages: totalPages,
+		},
+	}, nil
 }
 
 /*
