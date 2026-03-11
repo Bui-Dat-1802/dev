@@ -1,8 +1,10 @@
 package service
 
 import (
+	"fmt"
 	"mini-asm/internal/model"
 	"mini-asm/internal/storage"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -140,6 +142,99 @@ func (s *AssetService) SearchAssets(query string) ([]*model.Asset, error) {
 	}
 
 	return s.storage.Search(query)
+}
+
+// Get Assets Statistics
+func (s *AssetService) GetStats() (*model.AssetStatsResponse, error) {
+	return s.storage.GetStats()
+}
+
+// Count Assets by Filter
+func (s *AssetService) CountByFilter(assetType, status string) (*model.AssetCountResponse, error) {
+	return s.storage.CountByFilter(assetType, status)
+}
+
+// Batch Create Assets
+func (s *AssetService) BatchCreateAssets(items []model.BatchCreateAssetItem) (*model.BatchCreateAssetsResponse, error) {
+	if len(items) == 0 {
+		return nil, fmt.Errorf("assets list cannot be empty")
+	}
+
+	if len(items) > 100 {
+		return nil, fmt.Errorf("maximum 100 assets per request")
+	}
+
+	now := time.Now()
+	assets := make([]*model.Asset, 0, len(items))
+
+	for _, item := range items {
+		if item.Name == "" {
+			return nil, model.ErrEmptyName
+		}
+
+		if !model.IsValidType(item.Type) {
+			return nil, model.ErrInvalidType
+		}
+
+		asset := &model.Asset{
+			ID:        uuid.New().String(),
+			Name:      item.Name,
+			Type:      item.Type,
+			Status:    model.StatusActive,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+
+		assets = append(assets, asset)
+	}
+
+	return s.storage.BatchCreate(assets)
+}
+
+// Batch Delete Assets
+func (s *AssetService) BatchDelete(ids []string) (*model.BatchDeleteResponse, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("ids cannot be empty")
+	}
+
+	cleanIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			cleanIDs = append(cleanIDs, id)
+		}
+	}
+
+	if len(cleanIDs) == 0 {
+		return nil, fmt.Errorf("ids cannot be empty")
+	}
+
+	return s.storage.BatchDelete(cleanIDs)
+}
+
+// ListWithPagination returns assets with pagination and optional filters
+func (s *AssetService) ListAssets(params model.ListAssetsParams) (*model.ListAssetsResponse, error) {
+	if params.Page <= 0 {
+		params.Page = 1
+	}
+
+	if params.Limit <= 0 {
+		params.Limit = 20
+	}
+
+	if params.Limit > 100 {
+		params.Limit = 100
+	}
+
+	if params.Type != "" && !model.IsValidType(params.Type) {
+		return nil, model.ErrInvalidType
+	}
+
+	if params.Status != "" && !model.IsValidStatus(params.Status) {
+		return nil, model.ErrInvalidStatus
+	}
+
+	return s.storage.ListWithPagination(params)
 }
 
 /*

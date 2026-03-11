@@ -6,6 +6,8 @@ import (
 	"mini-asm/internal/model"
 	"mini-asm/internal/service"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 // AssetHandler handles HTTP requests for asset operations
@@ -57,41 +59,41 @@ func (h *AssetHandler) CreateAsset(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, http.StatusCreated, asset)
 }
 
-// ListAssets handles GET /assets
-func (h *AssetHandler) ListAssets(w http.ResponseWriter, r *http.Request) {
-	// Get query parameters for filtering/searching
-	assetType := r.URL.Query().Get("type")
-	status := r.URL.Query().Get("status")
-	search := r.URL.Query().Get("search")
+// // ListAssets handles GET /assets
+// func (h *AssetHandler) ListAssets(w http.ResponseWriter, r *http.Request) {
+// 	// Get query parameters for filtering/searching
+// 	assetType := r.URL.Query().Get("type")
+// 	status := r.URL.Query().Get("status")
+// 	search := r.URL.Query().Get("search")
 
-	var assets []*model.Asset
-	var err error
+// 	var assets []*model.Asset
+// 	var err error
 
-	// Determine which operation to perform
-	if search != "" {
-		// Search by name
-		assets, err = h.service.SearchAssets(search)
-	} else if assetType != "" || status != "" {
-		// Filter by type and/or status
-		assets, err = h.service.FilterAssets(assetType, status)
-	} else {
-		// Get all assets
-		assets, err = h.service.GetAllAssets()
-	}
+// 	// Determine which operation to perform
+// 	if search != "" {
+// 		// Search by name
+// 		assets, err = h.service.SearchAssets(search)
+// 	} else if assetType != "" || status != "" {
+// 		// Filter by type and/or status
+// 		assets, err = h.service.FilterAssets(assetType, status)
+// 	} else {
+// 		// Get all assets
+// 		assets, err = h.service.GetAllAssets()
+// 	}
 
-	if err != nil {
-		statusCode := mapErrorToStatus(err)
-		RespondError(w, statusCode, err.Error())
-		return
-	}
+// 	if err != nil {
+// 		statusCode := mapErrorToStatus(err)
+// 		RespondError(w, statusCode, err.Error())
+// 		return
+// 	}
 
-	// Return empty array instead of null if no assets
-	if assets == nil {
-		assets = []*model.Asset{}
-	}
+// 	// Return empty array instead of null if no assets
+// 	if assets == nil {
+// 		assets = []*model.Asset{}
+// 	}
 
-	RespondJSON(w, http.StatusOK, assets)
-}
+// 	RespondJSON(w, http.StatusOK, assets)
+// }
 
 // GetAsset handles GET /assets/{id}
 func (h *AssetHandler) GetAsset(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +195,134 @@ func RespondError(w http.ResponseWriter, status int, message string) {
 	RespondJSON(w, status, map[string]string{
 		"error": message,
 	})
+}
+
+// Get Assets Statistics
+func (h *AssetHandler) GetStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := h.service.GetStats()
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(stats)
+}
+
+// Count Assets by Filter
+func (h *AssetHandler) CountByFilter(w http.ResponseWriter, r *http.Request) {
+	assetType := r.URL.Query().Get("type")
+	status := r.URL.Query().Get("status")
+
+	result, err := h.service.CountByFilter(assetType, status)
+	if err != nil {
+		http.Error(w, "failed to count assets", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(result)
+}
+
+// Batch Create Assets
+func (h *AssetHandler) BatchCreateAssets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req model.BatchCreateAssetsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	result, err := h.service.BatchCreateAssets(req.Assets)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(result)
+}
+
+// Batch Delete Assets
+func (h *AssetHandler) BatchDeleteAssets(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	idsParam := r.URL.Query().Get("ids")
+	if idsParam == "" {
+		http.Error(w, "ids query param is required", http.StatusBadRequest)
+		return
+	}
+
+	ids := strings.Split(idsParam, ",")
+
+	result, err := h.service.BatchDelete(ids)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(result)
+}
+
+// ListAssets handles GET /assets with pagination and filters
+func (h *AssetHandler) ListAssets(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+
+	page, _ := strconv.Atoi(query.Get("page"))
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	assetType := query.Get("type")
+	status := query.Get("status")
+
+	params := model.ListAssetsParams{
+		Page:   page,
+		Limit:  limit,
+		Type:   assetType,
+		Status: status,
+	}
+
+	result, err := h.service.ListAssets(params)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(result)
+}
+
+// SearchAssets handles GET /assets/search?q=...
+func (h *AssetHandler) SearchAssets(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		RespondError(w, http.StatusBadRequest, "query parameter 'q' is required")
+		return
+	}
+
+	assets, err := h.service.SearchAssets(query)
+	if err != nil {
+		statusCode := mapErrorToStatus(err)
+		RespondError(w, statusCode, err.Error())
+		return
+	}
+
+	if assets == nil {
+		assets = []*model.Asset{}
+	}
+
+	RespondJSON(w, http.StatusOK, assets)
 }
 
 /*

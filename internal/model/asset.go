@@ -36,6 +36,76 @@ func IsValidStatus(s string) bool {
 	return s == StatusActive || s == StatusInactive
 }
 
+// Get Assets Statistics
+type AssetStatsResponse struct {
+	Total    int            `json:"total"`
+	ByType   map[string]int `json:"by_type"`
+	ByStatus map[string]int `json:"by_status"`
+}
+
+// Count Assets by Filter
+type AssetCountResponse struct {
+	Count   int               `json:"count"`
+	Filters map[string]string `json:"filters"`
+}
+
+// Batch Create Assets
+type BatchCreateAssetItem struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type BatchCreateAssetsRequest struct {
+	Assets []BatchCreateAssetItem `json:"assets"`
+}
+
+type BatchCreateAssetsResponse struct {
+	Created int      `json:"created"`
+	IDs     []string `json:"ids"`
+}
+
+// Batch Delete Assets
+type BatchDeleteResponse struct {
+	Deleted  int `json:"deleted"`
+	NotFound int `json:"not_found"`
+}
+
+// Health Check Response
+type DatabaseHealth struct {
+	Status          string `json:"status"`
+	OpenConnections int    `json:"open_connections"`
+	InUse           int    `json:"in_use"`
+	Idle            int    `json:"idle"`
+	MaxOpen         int    `json:"max_open"`
+}
+
+type HealthResponse struct {
+	Status    string         `json:"status"`
+	Database  DatabaseHealth `json:"database"`
+	Timestamp string         `json:"timestamp"`
+}
+
+// pagination response
+type Pagination struct {
+	Page       int `json:"page"`
+	Limit      int `json:"limit"`
+	Total      int `json:"total"`
+	TotalPages int `json:"total_pages"`
+}
+
+type ListAssetsResponse struct {
+	Data       []*Asset   `json:"data"`
+	Pagination Pagination `json:"pagination"`
+}
+
+// ListAssetsParams defines the query parameters for listing assets with pagination and optional filters
+type ListAssetsParams struct {
+	Page   int
+	Limit  int
+	Type   string
+	Status string
+}
+
 /*
 🎓 NOTES:
 
